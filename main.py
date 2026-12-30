@@ -15,7 +15,8 @@ class App:
         self.root.geometry("650x560")
         self.root.minsize(600, 520)
         self.files = []
-
+        self.log_window = None
+        self.log_text = None
         ttk.Label(root, text=APP_TITLE, font=("Segoe UI", 18, "bold")).pack(pady=(18, 4))
         ttk.Label(root, text="Batch-process a fixed corner area in videos you own or are authorized to edit.",
                   wraplength=590).pack(pady=(0, 14))
@@ -59,7 +60,44 @@ class App:
 
         ttk.Label(root, text="Please review the result. Smart fill may leave artifacts on complex or moving backgrounds.",
                   wraplength=590, foreground="#555").pack(pady=(0, 12))
+    def open_log_window(self):
+        if self.log_window and self.log_window.winfo_exists():
+            self.log_window.lift()
+            return
 
+        self.log_window = tk.Toplevel(self.root)
+        self.log_window.title("Video Processing Logs")
+        self.log_window.geometry("750x480")
+
+        title = ttk.Label(
+            self.log_window,
+            text="AI Video Processing — Live Logs",
+            font=("Segoe UI", 13, "bold")
+        )
+        title.pack(anchor="w", padx=12, pady=10)
+
+        self.log_text = tk.Text(
+            self.log_window,
+            bg="#111111",
+            fg="#00FF66",
+            insertbackground="white",
+            font=("Consolas", 10),
+            wrap="word"
+        )
+        self.log_text.pack(fill="both", expand=True, padx=12, pady=8)
+
+        self.log_text.insert("end", "[INFO] Processing window ready.\n")
+        self.log_text.config(state="disabled")
+
+    def write_log(self, message):
+        def update():
+            if self.log_text and self.log_window and self.log_window.winfo_exists():
+                self.log_text.config(state="normal")
+                self.log_text.insert("end", message + "\n")
+                self.log_text.see("end")
+                self.log_text.config(state="disabled")
+
+        self.root.after(0, update)
     def add_files(self):
         paths = filedialog.askopenfilenames(title="Choose videos", filetypes=[("Video files", "*.mp4 *.mov *.m4v"), ("All files", "*.*")])
         for p in paths:
@@ -86,11 +124,15 @@ class App:
             messagebox.showerror("Invalid region", "Please enter valid percentages.")
             return
         self.run_btn.config(state="disabled")
+        self.open_log_window()
+        self.write_log("[INFO] Starting video processing...")
         self.progress["maximum"] = len(self.files)
         self.progress["value"] = 0
-        threading.Thread(target=self.process_all, args=(vals,), daemon=True).start()
+
+        method = self.method.get()
+        threading.Thread(target=self.process_all, args=(vals, method), daemon=True).start()
   
-    def process_all(self, vals):
+    def process_all(self, vals, method):
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         failures = []
 
@@ -131,7 +173,6 @@ class App:
                 w = max(2, min(width - x, round(width * vals["Width (%)"] / 100)))
                 h = max(2, min(height - y, round(height * vals["Height (%)"] / 100)))
 
-                method = self.method.get()
 
                 if method == "Smart fill":
                     vf = f"delogo=x={x}:y={y}:w={w}:h={h}:show=0"
@@ -176,28 +217,73 @@ class App:
                 out = out_dir / (src_path.stem + "_processed.mp4")
 
                 cmd = [
-                    ffmpeg, "-y", "-i", str(src_path)
-                ] + args + maps + [
+    ffmpeg, "-y", "-loglevel", "info",
+    "-progress", "pipe:1", "-nostats",
+    "-i", str(src_path)
+] + args + maps + [
                     "-c:v", "libx264", "-preset", "medium", "-crf", "18",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
                     "-movflags", "+faststart", str(out)
                 ]
 
-                result = subprocess.run(
+                output_lines = []
+
+                process = subprocess.Popen(
                     cmd,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
                     text=True,
-                    errors="replace"
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    creationflags=subprocess.CREATE_NO_WINDOW
                 )
 
-                if result.returncode != 0:
-                    error_text = result.stderr or result.stdout or "Unknown FFmpeg error."
+                progress_data = {}
+
+                for raw_line in process.stdout:
+                    line = raw_line.strip()
+
+                    if not line:
+                        continue
+
+                    output_lines.append(line)
+
+                    if "=" in line:
+                        key, value = line.split("=", 1)
+
+                        if key in ("frame", "fps", "out_time", "speed"):
+                            progress_data[key] = value
+
+                        if key == "progress":
+                            summary = (
+                                f"Frame: {progress_data.get('frame', 'N/A')} | "
+                                f"FPS: {progress_data.get('fps', 'N/A')} | "
+                                f"Time: {progress_data.get('out_time', 'N/A')} | "
+                                f"Speed: {progress_data.get('speed', 'N/A')}"
+                            )
+                            self.write_log("[PROGRESS] " + summary)
+                            progress_data = {}
+
+                    else:
+                        self.write_log("[FFMPEG] " + line)
+
+                return_code = process.wait()
+
+                if return_code != 0:
+                    error_text = "\n".join(output_lines) or "Unknown FFmpeg error."
                     log_path = out_dir / "ffmpeg_debug.txt"
                     log_path.write_text(error_text, encoding="utf-8")
+
+                    self.write_log("[ERROR] Video processing failed.")
+
                     raise RuntimeError(
                         f"Video processing failed. Details saved to: {log_path}"
                     )
+
+                self.write_log(
+                    f"[SUCCESS] Finished processing: {src_path.name}"
+                )
 
             except Exception as exc:
                 failures.append(f"{Path(src).name}: {exc}")
