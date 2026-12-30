@@ -89,33 +89,42 @@ class App:
         self.progress["maximum"] = len(self.files)
         self.progress["value"] = 0
         threading.Thread(target=self.process_all, args=(vals,), daemon=True).start()
-
-    
-    def process_all(self, vals):
+  
+ def process_all(self, vals):
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         failures = []
 
         for index, src in enumerate(self.files, start=1):
             try:
-                cap_cmd = [ffmpeg, "-i", src]
+                src_path = Path(src)
 
-                probe = subprocess.run(
-                    cap_cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True
+                if not src_path.is_file():
+                    raise RuntimeError(f"Video file not found: {src}")
+
+                # Read video dimensions using imageio_ffmpeg
+                reader = imageio_ffmpeg.read_frames(
+                    str(src_path),
+                    pix_fmt="rgb24"
                 )
 
-                import re
-                probe_text = (probe.stderr or "") + "\n" + (probe.stdout or "")
-                match = re.search(r"(\d{2,5})x(\d{2,5})", probe_text)
+                try:
+                    metadata = next(reader)
+                finally:
+                    reader.close()
 
-                if not match:
+                size = metadata.get("size") if isinstance(metadata, dict) else None
+
+                if not size or len(size) != 2:
                     raise RuntimeError(
-                        f"Could not read video dimensions. FFmpeg output: {probe_text[-1000:]}"
+                        f"Could not read video dimensions. Metadata: {metadata}"
                     )
 
-                width, height = map(int, match.groups())
+                width, height = map(int, size)
+
+                if width <= 0 or height <= 0:
+                    raise RuntimeError(
+                        f"Invalid video dimensions: {width}x{height}"
+                    )
 
                 x = max(0, min(width - 2, round(width * vals["Left (%)"] / 100)))
                 y = max(0, min(height - 2, round(height * vals["Top (%)"] / 100)))
@@ -130,22 +139,29 @@ class App:
                     maps = []
 
                 elif method == "Blur":
-                    graph = f"[0:v]split[base][tmp];[tmp]crop={w}:{h}:{x}:{y},boxblur=12:2[blur];[base][blur]overlay={x}:{y}[v]"
+                    graph = (
+                        f"[0:v]split[base][tmp];"
+                        f"[tmp]crop={w}:{h}:{x}:{y},boxblur=12:2[blur];"
+                        f"[base][blur]overlay={x}:{y}[v]"
+                    )
                     args = ["-filter_complex", graph]
                     maps = ["-map", "[v]", "-map", "0:a?"]
 
                 else:
                     color = "black" if method == "Black cover" else "white"
-                    args = ["-vf", f"drawbox=x={x}:y={y}:w={w}:h={h}:color={color}:t=fill"]
+                    args = [
+                        "-vf",
+                        f"drawbox=x={x}:y={y}:w={w}:h={h}:color={color}:t=fill"
+                    ]
                     maps = []
 
-                out_dir = Path(src).parent / "Processed"
+                out_dir = src_path.parent / "Processed"
                 out_dir.mkdir(exist_ok=True)
 
-                out = out_dir / (Path(src).stem + "_processed.mp4")
+                out = out_dir / (src_path.stem + "_processed.mp4")
 
                 cmd = [
-                    ffmpeg, "-y", "-i", src
+                    ffmpeg, "-y", "-i", str(src_path)
                 ] + args + maps + [
                     "-c:v", "libx264", "-preset", "medium", "-crf", "18",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
@@ -156,11 +172,17 @@ class App:
                     cmd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    text=True
+                    text=True,
+                    errors="replace"
                 )
 
                 if result.returncode != 0:
-                    raise RuntimeError(result.stderr[-900:])
+                    error_text = result.stderr or result.stdout or "Unknown FFmpeg error."
+                    log_path = out_dir / "ffmpeg_debug.txt"
+                    log_path.write_text(error_text, encoding="utf-8")
+                    raise RuntimeError(
+                        f"Video processing failed. Details saved to: {log_path}"
+                    )
 
             except Exception as exc:
                 failures.append(f"{Path(src).name}: {exc}")
