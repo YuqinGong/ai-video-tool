@@ -1,0 +1,158 @@
+import os
+import subprocess
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+from pathlib import Path
+import imageio_ffmpeg
+
+APP_TITLE = "AI Video Mark Helper"
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.root.title(APP_TITLE)
+        self.root.geometry("650x560")
+        self.root.minsize(600, 520)
+        self.files = []
+
+        ttk.Label(root, text=APP_TITLE, font=("Segoe UI", 18, "bold")).pack(pady=(18, 4))
+        ttk.Label(root, text="Batch-process a fixed corner area in videos you own or are authorized to edit.",
+                  wraplength=590).pack(pady=(0, 14))
+
+        top = ttk.Frame(root)
+        top.pack(fill="x", padx=22)
+        ttk.Button(top, text="Add videos…", command=self.add_files).pack(side="left")
+        ttk.Button(top, text="Clear list", command=self.clear_files).pack(side="left", padx=8)
+        self.count_label = ttk.Label(top, text="0 videos selected")
+        self.count_label.pack(side="right")
+
+        self.listbox = tk.Listbox(root, height=8, selectmode=tk.EXTENDED)
+        self.listbox.pack(fill="both", expand=False, padx=22, pady=10)
+
+        settings = ttk.LabelFrame(root, text="Fixed region — default: lower-left")
+        settings.pack(fill="x", padx=22, pady=6)
+        self.vars = {}
+        defaults = [("Left (%)", 2.5), ("Top (%)", 95.0), ("Width (%)", 23.0), ("Height (%)", 4.5)]
+        for i, (label, value) in enumerate(defaults):
+            ttk.Label(settings, text=label).grid(row=i//2, column=(i%2)*2, sticky="w", padx=(12, 4), pady=7)
+            var = tk.DoubleVar(value=value)
+            self.vars[label] = var
+            ttk.Entry(settings, textvariable=var, width=8).grid(row=i//2, column=(i%2)*2+1, sticky="w", padx=(0, 16), pady=7)
+
+        method_frame = ttk.LabelFrame(root, text="Processing method")
+        method_frame.pack(fill="x", padx=22, pady=6)
+        self.method = tk.StringVar(value="Smart fill")
+        for value in ("Smart fill", "Blur", "Black cover", "White cover"):
+            ttk.Radiobutton(method_frame, text=value, variable=self.method, value=value).pack(anchor="w", padx=12, pady=2)
+
+        bottom = ttk.Frame(root)
+        bottom.pack(fill="x", padx=22, pady=(12, 6))
+        self.output_label = ttk.Label(bottom, text="Output: a folder named Processed beside the source videos")
+        self.output_label.pack(anchor="w")
+        self.progress = ttk.Progressbar(root, mode="determinate")
+        self.progress.pack(fill="x", padx=22, pady=6)
+        self.status = ttk.Label(root, text="Ready", wraplength=590)
+        self.status.pack(fill="x", padx=22, pady=4)
+        self.run_btn = ttk.Button(root, text="Process selected videos", command=self.start)
+        self.run_btn.pack(pady=12)
+
+        ttk.Label(root, text="Please review the result. Smart fill may leave artifacts on complex or moving backgrounds.",
+                  wraplength=590, foreground="#555").pack(pady=(0, 12))
+
+    def add_files(self):
+        paths = filedialog.askopenfilenames(title="Choose videos", filetypes=[("Video files", "*.mp4 *.mov *.m4v"), ("All files", "*.*")])
+        for p in paths:
+            if p not in self.files:
+                self.files.append(p)
+                self.listbox.insert("end", p)
+        self.count_label.config(text=f"{len(self.files)} videos selected")
+
+    def clear_files(self):
+        self.files.clear()
+        self.listbox.delete(0, "end")
+        self.count_label.config(text="0 videos selected")
+
+    def start(self):
+        if not self.files:
+            messagebox.showinfo("No videos", "Please add at least one video.")
+            return
+        try:
+            vals = {k: float(v.get()) for k, v in self.vars.items()}
+            if not (0 <= vals["Left (%)"] < 100 and 0 < vals["Top (%)"] <= 100 and
+                    0 < vals["Width (%)"] <= 100 and 0 < vals["Height (%)"] <= 30):
+                raise ValueError()
+        except Exception:
+            messagebox.showerror("Invalid region", "Please enter valid percentages.")
+            return
+        self.run_btn.config(state="disabled")
+        self.progress["maximum"] = len(self.files)
+        self.progress["value"] = 0
+        threading.Thread(target=self.process_all, args=(vals,), daemon=True).start()
+
+    def process_all(self, vals):
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        failures = []
+        for index, src in enumerate(self.files, start=1):
+            try:
+                cap_cmd = [ffmpeg, "-i", src]
+                probe = subprocess.run(cap_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                import re
+                match = re.search(r"(\d{2,5})x(\d{2,5})", probe.stderr)
+                if not match:
+                    raise RuntimeError("Could not read video dimensions.")
+                width, height = map(int, match.groups())
+                x = max(0, min(width-2, round(width * vals["Left (%)"] / 100)))
+                y = max(0, min(height-2, round(height * vals["Top (%)"] / 100)))
+                w = max(2, min(width-x, round(width * vals["Width (%)"] / 100)))
+                h = max(2, min(height-y, round(height * vals["Height (%)"] / 100)))
+                method = self.method.get()
+                if method == "Smart fill":
+                    vf = f"delogo=x={x}:y={y}:w={w}:h={h}:show=0"
+                    args = ["-vf", vf]
+                    maps = []
+                elif method == "Blur":
+                    graph = f"[0:v]split[base][tmp];[tmp]crop={w}:{h}:{x}:{y},boxblur=12:2[blur];[base][blur]overlay={x}:{y}[v]"
+                    args = ["-filter_complex", graph]
+                    maps = ["-map", "[v]", "-map", "0:a?"]
+                else:
+                    color = "black" if method == "Black cover" else "white"
+                    args = ["-vf", f"drawbox=x={x}:y={y}:w={w}:h={h}:color={color}:t=fill"]
+                    maps = []
+                out_dir = Path(src).parent / "Processed"
+                out_dir.mkdir(exist_ok=True)
+                out = out_dir / (Path(src).stem + "_processed.mp4")
+                cmd = [ffmpeg, "-y", "-i", src] + args + maps + [
+                    "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+                    "-movflags", "+faststart", str(out)
+                ]
+                result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                if result.returncode != 0:
+                    raise RuntimeError(result.stderr[-900:])
+            except Exception as exc:
+                failures.append(f"{Path(src).name}: {exc}")
+            self.root.after(0, self.update_progress, index, len(self.files), Path(src).name)
+        self.root.after(0, self.finish, failures)
+
+    def update_progress(self, current, total, name):
+        self.progress["value"] = current
+        self.status.config(text=f"Processed {current}/{total}: {name}")
+
+    def finish(self, failures):
+        self.run_btn.config(state="normal")
+        if failures:
+            messagebox.showwarning("Finished with errors", "Some files could not be processed:\n\n" + "\n".join(failures[:8]))
+            self.status.config(text="Finished with some errors. Check the messages.")
+        else:
+            messagebox.showinfo("Finished", "All videos processed. Results are in the Processed folders beside the original videos.")
+            self.status.config(text="All done.")
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    try:
+        ttk.Style().theme_use("vista")
+    except Exception:
+        pass
+    App(root)
+    root.mainloop()
