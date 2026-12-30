@@ -90,60 +90,85 @@ class App:
         self.progress["value"] = 0
         threading.Thread(target=self.process_all, args=(vals,), daemon=True).start()
 
+    
     def process_all(self, vals):
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         failures = []
+
         for index, src in enumerate(self.files, start=1):
             try:
-               cap_cmd = [ffmpeg, "-i", src]
-probe = subprocess.run(
-    cap_cmd,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    text=True
-)
+                cap_cmd = [ffmpeg, "-i", src]
 
-import re
-probe_text = (probe.stderr or "") + "\n" + (probe.stdout or "")
-match = re.search(r"(\d{2,5})x(\d{2,5})", probe_text)
+                probe = subprocess.run(
+                    cap_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True
+                )
 
-if not match:
-    raise RuntimeError(
-        f"Could not read video dimensions. FFmpeg output: {probe_text[-1000:]}"
-    )
+                import re
+                probe_text = (probe.stderr or "") + "\n" + (probe.stdout or "")
+                match = re.search(r"(\d{2,5})x(\d{2,5})", probe_text)
 
-width, height = map(int, match.groups())
-                x = max(0, min(width-2, round(width * vals["Left (%)"] / 100)))
-                y = max(0, min(height-2, round(height * vals["Top (%)"] / 100)))
-                w = max(2, min(width-x, round(width * vals["Width (%)"] / 100)))
-                h = max(2, min(height-y, round(height * vals["Height (%)"] / 100)))
+                if not match:
+                    raise RuntimeError(
+                        f"Could not read video dimensions. FFmpeg output: {probe_text[-1000:]}"
+                    )
+
+                width, height = map(int, match.groups())
+
+                x = max(0, min(width - 2, round(width * vals["Left (%)"] / 100)))
+                y = max(0, min(height - 2, round(height * vals["Top (%)"] / 100)))
+                w = max(2, min(width - x, round(width * vals["Width (%)"] / 100)))
+                h = max(2, min(height - y, round(height * vals["Height (%)"] / 100)))
+
                 method = self.method.get()
+
                 if method == "Smart fill":
                     vf = f"delogo=x={x}:y={y}:w={w}:h={h}:show=0"
                     args = ["-vf", vf]
                     maps = []
+
                 elif method == "Blur":
                     graph = f"[0:v]split[base][tmp];[tmp]crop={w}:{h}:{x}:{y},boxblur=12:2[blur];[base][blur]overlay={x}:{y}[v]"
                     args = ["-filter_complex", graph]
                     maps = ["-map", "[v]", "-map", "0:a?"]
+
                 else:
                     color = "black" if method == "Black cover" else "white"
                     args = ["-vf", f"drawbox=x={x}:y={y}:w={w}:h={h}:color={color}:t=fill"]
                     maps = []
+
                 out_dir = Path(src).parent / "Processed"
                 out_dir.mkdir(exist_ok=True)
+
                 out = out_dir / (Path(src).stem + "_processed.mp4")
-                cmd = [ffmpeg, "-y", "-i", src] + args + maps + [
+
+                cmd = [
+                    ffmpeg, "-y", "-i", src
+                ] + args + maps + [
                     "-c:v", "libx264", "-preset", "medium", "-crf", "18",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
                     "-movflags", "+faststart", str(out)
                 ]
-                result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+                result = subprocess.run(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True
+                )
+
                 if result.returncode != 0:
                     raise RuntimeError(result.stderr[-900:])
+
             except Exception as exc:
                 failures.append(f"{Path(src).name}: {exc}")
-            self.root.after(0, self.update_progress, index, len(self.files), Path(src).name)
+
+            self.root.after(
+                0, self.update_progress, index, len(self.files), Path(src).name
+            )
+
         self.root.after(0, self.finish, failures)
 
     def update_progress(self, current, total, name):
