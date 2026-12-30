@@ -43,7 +43,7 @@ class App:
         method_frame = ttk.LabelFrame(root, text="Processing method")
         method_frame.pack(fill="x", padx=22, pady=6)
         self.method = tk.StringVar(value="Smart fill")
-        for value in ("Smart fill", "Blur", "Black cover", "White cover"):
+        for value in ("Smart fill", "Blur", "Black cover", "White cover", "Crop & Zoom"):
             ttk.Radiobutton(method_frame, text=value, variable=self.method, value=value).pack(anchor="w", padx=12, pady=2)
 
         bottom = ttk.Frame(root)
@@ -146,6 +146,21 @@ class App:
                     )
                     args = ["-filter_complex", graph]
                     maps = ["-map", "[v]", "-map", "0:a?"]
+
+                elif method == "Crop & Zoom":
+                    crop_bottom = 6
+                    crop_h = int(height * (100 - crop_bottom) / 100)
+                    crop_h = crop_h - crop_h % 2
+                    target_w = width - width % 2
+                    target_h = height - height % 2
+
+                    vf = (
+                        f"crop=iw:{crop_h}:0:0,"
+                        f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+                        f"crop={target_w}:{target_h}"
+                    )
+                    args = ["-vf", vf]
+                    maps = []
 
                 else:
                     color = "black" if method == "Black cover" else "white"
