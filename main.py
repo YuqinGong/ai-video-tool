@@ -95,13 +95,24 @@ class App:
         failures = []
         for index, src in enumerate(self.files, start=1):
             try:
-                cap_cmd = [ffmpeg, "-i", src]
-                probe = subprocess.run(cap_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                import re
-                match = re.search(r"(\d{2,5})x(\d{2,5})", probe.stderr)
-                if not match:
-                    raise RuntimeError("Could not read video dimensions.")
-                width, height = map(int, match.groups())
+               cap_cmd = [ffmpeg, "-i", src]
+probe = subprocess.run(
+    cap_cmd,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True
+)
+
+import re
+probe_text = (probe.stderr or "") + "\n" + (probe.stdout or "")
+match = re.search(r"(\d{2,5})x(\d{2,5})", probe_text)
+
+if not match:
+    raise RuntimeError(
+        f"Could not read video dimensions. FFmpeg output: {probe_text[-1000:]}"
+    )
+
+width, height = map(int, match.groups())
                 x = max(0, min(width-2, round(width * vals["Left (%)"] / 100)))
                 y = max(0, min(height-2, round(height * vals["Top (%)"] / 100)))
                 w = max(2, min(width-x, round(width * vals["Width (%)"] / 100)))
