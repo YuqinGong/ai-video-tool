@@ -90,7 +90,7 @@ class App:
         self.progress["value"] = 0
         threading.Thread(target=self.process_all, args=(vals,), daemon=True).start()
   
- def process_all(self, vals):
+    def process_all(self, vals):
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         failures = []
 
